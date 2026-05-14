@@ -1,6 +1,7 @@
 #include "LocalMqttBroker.hpp"
 #include "GUI_App.hpp"
 #include "DeviceManager.hpp"
+#include "DeviceCore/DevManager.h"
 
 #include <boost/log/trivial.hpp>
 #include <boost/asio/post.hpp>

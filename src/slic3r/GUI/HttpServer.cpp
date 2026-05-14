@@ -3,6 +3,7 @@
 #include "GUI_App.hpp"
 #include "slic3r/Utils/Http.hpp"
 #include "slic3r/Utils/NetworkAgent.hpp"
+#include "DeviceCore/DevManager.h"
 #include "DeviceCore/DevBed.h"
 #include "DeviceCore/DevChamber.h"
 #include "DeviceCore/DevExtruderSystem.h"
@@ -714,9 +715,9 @@ void session::handle_api_status(const std::string& dev_id)
                 s["bed_temp_target"] = bed->GetBedTempTarget();
             }
 
-            // Nozzle temperature (first extruder)
-            if (auto* ns = obj->GetNozzleSystem()) {
-                const auto& extruders = ns->GetExtruders();
+            // Nozzle temperature via extruder system (DevExtderSystem)
+            if (auto* es = obj->GetExtderSystem()) {
+                const auto& extruders = es->GetExtruders();
                 if (!extruders.empty()) {
                     s["nozzle_temp"]        = extruders[0].GetCurrentTemp();
                     s["nozzle_temp_target"] = extruders[0].GetTargetTemp();
@@ -806,7 +807,7 @@ void session::handle_api_command(const std::string& dev_id, const std::string& c
                 // level: 1=silence, 2=normal, 3=rapid, 4=rampage
                 int lvl = body_j.value("level", 2);
                 if (lvl < SPEED_LEVEL_SILENCE || lvl > SPEED_LEVEL_RAMPAGE) {
-                    promise->set_value({400, R"({"error":"level must be 1–4 (1=silence,2=normal,3=rapid,4=rampage)"})"});
+                    promise->set_value({400, R"json({"error":"level must be 1-4 (1=silence,2=normal,3=rapid,4=rampage)"})json"});
                     return;
                 }
                 rc = obj->command_set_printing_speed(static_cast<DevPrintingSpeedLevel>(lvl));
@@ -896,9 +897,9 @@ void session::handle_api_print_start()
             params.try_emmc_print         = body_j.value("try_emmc_print", false);
 
             int rc = agent->start_print(params,
-                [](int, std::string) {},   // update_fn
-                []() { return false; },    // cancel_fn
-                [](std::string) {}         // wait_fn
+                [](int, int, std::string) {},        // OnUpdateStatusFn: (status, code, msg)
+                []() { return false; },              // WasCancelledFn: bool()
+                [](int, std::string) { return false; } // OnWaitFn: bool(status, job_info)
             );
 
             json resp;

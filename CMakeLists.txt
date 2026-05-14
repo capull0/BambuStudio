@@ -283,7 +283,14 @@ if (NOT MSVC AND ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU" OR "${CMAKE_CXX_COMP
     endif()
 
     if((${CMAKE_CXX_COMPILER_ID} STREQUAL "Clang" OR ${CMAKE_CXX_COMPILER_ID} STREQUAL "AppleClang") AND ${CMAKE_CXX_COMPILER_VERSION} VERSION_GREATER 15)
-        add_compile_options(-Wno-error=enum-constexpr-conversion)
+        # In clang 21+ (Apple clang 21 / macOS 26) this warning no longer exists
+        # and the unknown flag itself becomes a fatal error under -Werror.
+        # Check support before adding.
+        include(CheckCXXCompilerFlag)
+        check_cxx_compiler_flag(-Wno-enum-constexpr-conversion _HAS_WNO_ENUM_CONSTEXPR_CONV)
+        if(_HAS_WNO_ENUM_CONSTEXPR_CONV)
+            add_compile_options(-Wno-error=enum-constexpr-conversion)
+        endif()
     endif()
 
     #GCC generates loads of -Wunknown-pragmas when compiling igl. The fix is not easy due to a bug in gcc, see
@@ -521,6 +528,12 @@ find_package(PNG REQUIRED)
 
 set(OpenGL_GL_PREFERENCE "LEGACY")
 find_package(OpenGL REQUIRED)
+
+# On macOS with MacPorts, wxWidgets' GL module emits -lGL but the linker won't
+# find libGL.dylib unless the MacPorts lib path is in the search list.
+if (APPLE AND EXISTS "/opt/local/lib/libGL.dylib")
+    link_directories("/opt/local/lib")
+endif()
 
 # Find glew or use bundled version
 if (SLIC3R_STATIC AND NOT SLIC3R_STATIC_EXCLUDE_GLEW)

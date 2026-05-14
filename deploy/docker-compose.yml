@@ -1,0 +1,59 @@
+version: "3.8"
+
+services:
+  bambu-proxy:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: bambu-proxy:latest
+    container_name: bambu-proxy
+    restart: unless-stopped
+
+    ports:
+      # REST API — http://HOST:13618/api/devices
+      - "13618:13618"
+      # MQTT broker — mqtt://HOST:8884
+      - "8884:8884"
+
+    volumes:
+      # Persistent BambuStudio config (login token, presets, certs)
+      - bambu-config:/home/bambu/.config/BambuStudio
+      # REQUIRED: your bambu_networking.so from an official BambuStudio install
+      # Copy it from: ~/.config/BambuStudio/plugins/bambu_networking.so
+      - ./bambu_networking.so:/opt/bambu-proxy/bin/bambu_networking.so:ro
+
+    environment:
+      DISPLAY: ":99"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      GALLIUM_DRIVER: "llvmpipe"
+      # Optional: override MQTT port
+      # MQTT_PORT: "8884"
+
+    # Required for Xvfb shared memory
+    shm_size: "256m"
+
+    # Resource limits
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: "1G"
+        reservations:
+          memory: "256M"
+
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:13618/api/devices"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  bambu-config:
+    driver: local

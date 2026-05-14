@@ -1,0 +1,42 @@
+[Unit]
+Description=BambuStudio Local API Proxy
+Documentation=https://github.com/bambulab/BambuStudio
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bambu
+Group=bambu
+
+# Virtual framebuffer — required for wxWidgets GUI even in headless mode
+Environment=DISPLAY_NUM=99
+Environment=DISPLAY=:99
+Environment=HOME=/home/bambu
+Environment=BAMBU_DIR=/home/bambu/.config/BambuStudio
+
+# Start Xvfb first, then the proxy
+ExecStartPre=/usr/bin/Xvfb :99 -screen 0 1024x768x24 -nolisten tcp &
+ExecStartPre=/bin/sleep 1
+ExecStart=/opt/bambu-proxy/deploy/start-proxy.sh
+
+# Graceful shutdown
+ExecStop=/bin/kill -TERM $MAINPID
+TimeoutStopSec=10
+
+# Restart policy
+Restart=on-failure
+RestartSec=10
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+# Resource limits
+LimitNOFILE=65536
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=bambu-proxy
+
+[Install]
+WantedBy=multi-user.target

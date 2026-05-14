@@ -389,6 +389,10 @@ void LocalMqttBroker::start(uint16_t port)
         boost::asio::executor_work_guard<boost::asio::io_context::executor_type>>(
         m_io.get_executor());
     m_running.store(true);
+    // restart() re-arms the io_context after a previous stop() call.
+    // On first run this is a no-op; on subsequent start()/stop()/start() cycles
+    // it prevents run() from returning immediately.
+    m_io.restart();
     do_accept();
 
     m_worker = boost::thread([this, port]() {
@@ -484,6 +488,10 @@ void LocalMqttBroker::publish_to_subscribers(const std::string& topic,
 void LocalMqttBroker::forward_printer_message(const std::string& dev_id,
                                                const std::string& payload)
 {
+    // Guard against posting to a stopped io_context — post() would silently
+    // discard the task if the io thread has already exited.
+    if (!m_running.load()) return;
+
     std::string topic = "device/" + dev_id + "/report";
     // Post onto the broker's io thread to avoid locking from wx thread
     boost::asio::post(m_io, [this, topic, payload]() {

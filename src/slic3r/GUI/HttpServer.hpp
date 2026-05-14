@@ -38,6 +38,11 @@ namespace GUI {
     enum class HttpReqType {
         Login,
         RefreshToken,
+        // Local API proxy (feature/local-api-proxy)
+        ApiDevices,     // GET  /api/devices
+        ApiStatus,      // GET  /api/status/{dev_id}
+        ApiCommand,     // POST /api/command/{dev_id}/{cmd}
+        ApiPrintStart,  // POST /api/print/start
         Unknown,
     };
 
@@ -66,9 +71,17 @@ namespace GUI {
 
         void do_write_302(LoginParams params, bool result);
 
+        void send_json_response(int status_code, const std::string& json_body);
+
         void handle_login();
 
         void handle_refresh_token();
+
+        // Local API proxy handlers (feature/local-api-proxy)
+        void handle_api_devices();
+        void handle_api_status(const std::string& dev_id);
+        void handle_api_command(const std::string& dev_id, const std::string& cmd);
+        void handle_api_print_start();
 
         void handle_request();
 

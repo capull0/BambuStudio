@@ -101,6 +101,7 @@
 #include "KBShortcutsDialog.hpp"
 #include "DownloadProgressDialog.hpp"
 #include "HttpServer.hpp"
+#include "LocalMqttBroker.hpp"
 
 #include "BitmapCache.hpp"
 #include "Notebook.hpp"
@@ -2232,6 +2233,8 @@ void GUI_App::init_networking_callbacks()
                     } else {
                         obj->parse_json("cloud", msg, true);
                     }
+                    // Forward raw status to local MQTT broker clients
+                    LocalMqttBroker::instance().forward_printer_message(dev_id, msg);
                 }
 
                 if (GUI::wxGetApp().plater())
@@ -2279,6 +2282,8 @@ void GUI_App::init_networking_callbacks()
                         // STUDIO-18155: AMS 状态变化驱动耗材同步（本地 store + 节流后云端）
                         if (auto* sync = wxGetApp().fila_manager_sync()) sync->on_device_update(obj);
                     }
+                    // Forward raw status to local MQTT broker clients
+                    LocalMqttBroker::instance().forward_printer_message(dev_id, msg);
                 }
 
                 if (GUI::wxGetApp().plater())
@@ -2756,6 +2761,7 @@ int GUI_App::OnExit()
 #endif
 
     stop_sync_user_preset();
+    stop_http_server();
 
     if (m_fila_manager_cloud_disp) {
         delete m_fila_manager_cloud_disp;
@@ -3250,6 +3256,10 @@ bool GUI_App::on_init_inner()
 
     copy_network_if_available();
     on_init_network();
+
+    // Start the local REST API and MQTT proxy broker.
+    // Must come after on_init_network() so the network agent is available.
+    start_http_server();
 
     if (m_agent && m_agent->is_user_login()) {
         enable_user_preset_folder(true);
@@ -6164,10 +6174,12 @@ void GUI_App::start_http_server()
 {
     if (!m_http_server.is_started())
         m_http_server.start();
+    LocalMqttBroker::instance().start(); // local proxy MQTT broker, port 8884
 }
 void GUI_App::stop_http_server()
 {
     m_http_server.stop();
+    LocalMqttBroker::instance().stop();
 }
 
 void GUI_App::switch_staff_pick(bool on)

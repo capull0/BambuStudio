@@ -3,7 +3,13 @@
 #include "GUI_App.hpp"
 #include "slic3r/Utils/Http.hpp"
 #include "slic3r/Utils/NetworkAgent.hpp"
+#include "DeviceCore/DevBed.h"
+#include "DeviceCore/DevChamber.h"
+#include "DeviceCore/DevExtruderSystem.h"
+#include "DeviceCore/DevDefs.h"
 #include <algorithm>
+#include <future>
+#include <utility>
 
 namespace Slic3r {
 
@@ -261,6 +267,18 @@ static HttpReqType parse_request_type(const boost::beast::http::request<boost::b
     if (boost::starts_with(target, "/refresh_token")) {
         return HttpReqType::RefreshToken;
     }
+    if (boost::starts_with(target, "/api/devices")) {
+        return HttpReqType::ApiDevices;
+    }
+    if (boost::starts_with(target, "/api/status/")) {
+        return HttpReqType::ApiStatus;
+    }
+    if (boost::starts_with(target, "/api/command/")) {
+        return HttpReqType::ApiCommand;
+    }
+    if (boost::starts_with(target, "/api/print/start")) {
+        return HttpReqType::ApiPrintStart;
+    }
 
     return HttpReqType::Login;
 }
@@ -481,6 +499,39 @@ void session::handle_request()
     case HttpReqType::RefreshToken:
         handle_refresh_token();
         break;
+    case HttpReqType::ApiDevices:
+        handle_api_devices();
+        break;
+    case HttpReqType::ApiStatus: {
+        // extract dev_id from "/api/status/{dev_id}"
+        std::string target = req_.target();
+        std::string prefix = "/api/status/";
+        std::string dev_id = target.substr(prefix.size());
+        auto qpos = dev_id.find('?');
+        if (qpos != std::string::npos) dev_id = dev_id.substr(0, qpos);
+        handle_api_status(dev_id);
+        break;
+    }
+    case HttpReqType::ApiCommand: {
+        // extract dev_id and cmd from "/api/command/{dev_id}/{cmd}"
+        std::string target = req_.target();
+        std::string prefix = "/api/command/";
+        std::string rest   = target.substr(prefix.size());
+        auto qpos = rest.find('?');
+        if (qpos != std::string::npos) rest = rest.substr(0, qpos);
+        auto slash = rest.find('/');
+        if (slash == std::string::npos) {
+            do_write_404();
+            break;
+        }
+        std::string dev_id = rest.substr(0, slash);
+        std::string cmd    = rest.substr(slash + 1);
+        handle_api_command(dev_id, cmd);
+        break;
+    }
+    case HttpReqType::ApiPrintStart:
+        handle_api_print_start();
+        break;
     case HttpReqType::Login:
         handle_login();
         break;
@@ -554,6 +605,313 @@ std::optional<std::string> TicketLoginTask::do_request_login_info(const std::str
         BOOST_LOG_TRIVIAL(info) << "third_party_login: do_request_login_info exception";
         return std::nullopt;
     }
+}
+
+// ============================================================================
+// Local API proxy — helper
+// ============================================================================
+
+void session::send_json_response(int status_code, const std::string& json_body)
+{
+    using namespace boost::beast;
+    using http::field;
+    using http::string_body;
+
+    auto res = std::make_shared<http::response<string_body>>(
+        static_cast<http::status>(status_code), 11);
+    res->set(field::content_type, "application/json; charset=utf-8");
+    res->set(field::access_control_allow_origin, "*");
+    res->keep_alive(false);
+    res->body() = json_body;
+    res->prepare_payload();
+
+    auto self = shared_from_this();
+    http::async_write(socket_, *res, [self, res](boost::beast::error_code ec, std::size_t) {
+        boost::beast::error_code ignored;
+        self->socket_.shutdown(boost::asio::ip::tcp::socket::shutdown_send, ignored);
+    });
+}
+
+// ============================================================================
+// GET /api/devices
+// Returns a JSON array of all machines (cloud + local) known to DeviceManager.
+// ============================================================================
+
+void session::handle_api_devices()
+{
+    BOOST_LOG_TRIVIAL(info) << "api_proxy: GET /api/devices";
+
+    auto self = shared_from_this();
+    auto promise = std::make_shared<std::promise<std::string>>();
+    auto future  = promise->get_future();
+
+    wxGetApp().CallAfter([promise]() {
+        try {
+            json arr = json::array();
+            DeviceManager* dev = wxGetApp().getDeviceManager();
+            if (dev) {
+                auto machines = dev->get_my_machine_list();
+                for (auto& [id, obj] : machines) {
+                    if (!obj) continue;
+                    json m;
+                    m["dev_id"]    = obj->get_dev_id();
+                    m["name"]      = obj->get_dev_name();
+                    m["dev_ip"]    = obj->get_dev_ip();
+                    m["online"]    = obj->is_online();
+                    m["print_status"] = obj->print_status;
+                    arr.push_back(m);
+                }
+            }
+            promise->set_value(arr.dump());
+        } catch (...) {
+            promise->set_value(R"({"error":"internal error"})");
+        }
+    });
+
+    std::string body = future.get();
+    send_json_response(200, body);
+}
+
+// ============================================================================
+// GET /api/status/{dev_id}
+// Returns full printer status as JSON for the given device ID.
+// ============================================================================
+
+void session::handle_api_status(const std::string& dev_id)
+{
+    BOOST_LOG_TRIVIAL(info) << "api_proxy: GET /api/status/" << dev_id;
+
+    auto self = shared_from_this();
+    auto promise = std::make_shared<std::promise<std::string>>();
+    auto future  = promise->get_future();
+
+    wxGetApp().CallAfter([promise, dev_id]() {
+        try {
+            DeviceManager* dev = wxGetApp().getDeviceManager();
+            MachineObject* obj = dev ? dev->get_my_machine(dev_id) : nullptr;
+            if (!obj) {
+                promise->set_value(R"({"error":"device not found"})");
+                return;
+            }
+
+            json s;
+            s["dev_id"]          = obj->get_dev_id();
+            s["name"]            = obj->get_dev_name();
+            s["dev_ip"]          = obj->get_dev_ip();
+            s["online"]          = obj->is_online();
+            s["print_status"]    = obj->print_status;
+            s["print_type"]      = obj->print_type;
+            s["subtask_name"]    = obj->subtask_name;
+            s["mc_percent"]      = obj->mc_print_percent;
+            s["mc_left_time"]    = obj->mc_left_time;
+            s["curr_layer"]      = obj->curr_layer;
+            s["total_layers"]    = obj->total_layers;
+            s["speed_mag"]       = obj->printing_speed_mag;
+
+            // Bed temperature
+            if (auto* bed = obj->GetBed()) {
+                s["bed_temp"]        = bed->GetBedTemp();
+                s["bed_temp_target"] = bed->GetBedTempTarget();
+            }
+
+            // Nozzle temperature (first extruder)
+            if (auto* ns = obj->GetNozzleSystem()) {
+                const auto& extruders = ns->GetExtruders();
+                if (!extruders.empty()) {
+                    s["nozzle_temp"]        = extruders[0].GetCurrentTemp();
+                    s["nozzle_temp_target"] = extruders[0].GetTargetTemp();
+                }
+                json nozzle_arr = json::array();
+                for (const auto& e : extruders) {
+                    json n;
+                    n["temp"]        = e.GetCurrentTemp();
+                    n["temp_target"] = e.GetTargetTemp();
+                    nozzle_arr.push_back(n);
+                }
+                s["nozzles"] = nozzle_arr;
+            }
+
+            // Chamber temperature
+            if (auto chamber = obj->GetChamber()) {
+                s["chamber_temp"]        = chamber->GetChamberTemp();
+                s["chamber_temp_target"] = chamber->GetChamberTempTarget();
+            }
+
+            promise->set_value(s.dump());
+        } catch (...) {
+            promise->set_value(R"({"error":"internal error"})");
+        }
+    });
+
+    std::string body = future.get();
+    int code = (body.find(R"("error":"device not found")") != std::string::npos) ? 404 : 200;
+    send_json_response(code, body);
+}
+
+// ============================================================================
+// POST /api/command/{dev_id}/{cmd}
+// Body (JSON, optional per command):
+//   pause / resume / stop         — no body required
+//   temperature                   — {"bed": <int>, "nozzle": <int>}
+//   gcode                         — {"gcode": "<gcode string>"}
+//   speed                         — {"percent": <int>}  (50–200)
+// ============================================================================
+
+void session::handle_api_command(const std::string& dev_id, const std::string& cmd)
+{
+    BOOST_LOG_TRIVIAL(info) << "api_proxy: POST /api/command/" << dev_id << "/" << cmd;
+
+    std::string body_str = req_.body();
+    auto self = shared_from_this();
+    auto promise = std::make_shared<std::promise<std::pair<int,std::string>>>();
+    auto future  = promise->get_future();
+
+    wxGetApp().CallAfter([promise, dev_id, cmd, body_str]() {
+        try {
+            DeviceManager* dev = wxGetApp().getDeviceManager();
+            MachineObject* obj = dev ? dev->get_my_machine(dev_id) : nullptr;
+            if (!obj) {
+                promise->set_value({404, R"({"error":"device not found"})"});
+                return;
+            }
+
+            int rc = 0;
+            json body_j;
+            if (!body_str.empty()) {
+                try { body_j = json::parse(body_str); } catch (...) {}
+            }
+
+            if (cmd == "pause") {
+                rc = obj->command_task_pause();
+            } else if (cmd == "resume") {
+                rc = obj->command_task_resume();
+            } else if (cmd == "stop") {
+                rc = obj->command_task_abort();
+            } else if (cmd == "temperature") {
+                if (body_j.contains("bed")) {
+                    rc = obj->command_set_bed(body_j["bed"].get<int>());
+                }
+                if (body_j.contains("nozzle")) {
+                    int rc2 = obj->command_set_nozzle(body_j["nozzle"].get<int>());
+                    if (rc == 0) rc = rc2;
+                }
+            } else if (cmd == "gcode") {
+                std::string gcode = body_j.value("gcode", "");
+                if (gcode.empty()) {
+                    promise->set_value({400, R"({"error":"gcode field required"})"});
+                    return;
+                }
+                rc = obj->publish_gcode(gcode);
+            } else if (cmd == "speed") {
+                // level: 1=silence, 2=normal, 3=rapid, 4=rampage
+                int lvl = body_j.value("level", 2);
+                if (lvl < SPEED_LEVEL_SILENCE || lvl > SPEED_LEVEL_RAMPAGE) {
+                    promise->set_value({400, R"({"error":"level must be 1–4 (1=silence,2=normal,3=rapid,4=rampage)"})"});
+                    return;
+                }
+                rc = obj->command_set_printing_speed(static_cast<DevPrintingSpeedLevel>(lvl));
+            } else {
+                promise->set_value({400, R"({"error":"unknown command"})"});
+                return;
+            }
+
+            json resp;
+            resp["result"] = (rc == 0) ? "ok" : "error";
+            resp["rc"]     = rc;
+            promise->set_value({rc == 0 ? 200 : 500, resp.dump()});
+        } catch (...) {
+            promise->set_value({500, R"({"error":"internal error"})"});
+        }
+    });
+
+    auto [code, resp_body] = future.get();
+    send_json_response(code, resp_body);
+}
+
+// ============================================================================
+// POST /api/print/start
+// Body: JSON matching PrintParams fields (subset sufficient for local/cloud print)
+// Required: dev_id, filename (path to .3mf on disk)
+// ============================================================================
+
+void session::handle_api_print_start()
+{
+    BOOST_LOG_TRIVIAL(info) << "api_proxy: POST /api/print/start";
+
+    std::string body_str = req_.body();
+    auto self = shared_from_this();
+    auto promise = std::make_shared<std::promise<std::pair<int,std::string>>>();
+    auto future  = promise->get_future();
+
+    wxGetApp().CallAfter([promise, body_str]() {
+        try {
+            json body_j;
+            try { body_j = json::parse(body_str); }
+            catch (...) {
+                promise->set_value({400, R"({"error":"invalid JSON body"})"});
+                return;
+            }
+
+            if (!body_j.contains("dev_id") || !body_j.contains("filename")) {
+                promise->set_value({400, R"({"error":"dev_id and filename are required"})"});
+                return;
+            }
+
+            NetworkAgent* agent = wxGetApp().getAgent();
+            if (!agent) {
+                promise->set_value({503, R"({"error":"network agent not available"})"});
+                return;
+            }
+
+            PrintParams params;
+            params.dev_id           = body_j.value("dev_id", "");
+            params.task_name        = body_j.value("task_name", "api_print");
+            params.project_name     = body_j.value("project_name", "api_project");
+            params.preset_name      = body_j.value("preset_name", "");
+            params.filename         = body_j.value("filename", "");
+            params.config_filename  = body_j.value("config_filename", "");
+            params.plate_index      = body_j.value("plate_index", 0);
+            params.ftp_folder       = body_j.value("ftp_folder", "");
+            params.ftp_file         = body_j.value("ftp_file", "");
+            params.ftp_file_md5     = body_j.value("ftp_file_md5", "");
+            params.ams_mapping      = body_j.value("ams_mapping", "");
+            params.ams_mapping_info = body_j.value("ams_mapping_info", "");
+            params.connection_type  = body_j.value("connection_type", "cloud");
+            params.dev_ip           = body_j.value("dev_ip", "");
+            params.username         = body_j.value("username", "bblp");
+            params.password         = body_j.value("password", "");
+            params.use_ssl_for_ftp  = body_j.value("use_ssl_for_ftp", true);
+            params.use_ssl_for_mqtt = body_j.value("use_ssl_for_mqtt", true);
+            params.task_bed_leveling      = body_j.value("task_bed_leveling", true);
+            params.task_flow_cali         = body_j.value("task_flow_cali", false);
+            params.task_vibration_cali    = body_j.value("task_vibration_cali", false);
+            params.task_layer_inspect     = body_j.value("task_layer_inspect", false);
+            params.task_record_timelapse  = body_j.value("task_record_timelapse", false);
+            params.task_use_ams           = body_j.value("task_use_ams", false);
+            params.task_bed_type          = body_j.value("task_bed_type", "");
+            params.auto_bed_leveling      = body_j.value("auto_bed_leveling", 0);
+            params.auto_flow_cali         = body_j.value("auto_flow_cali", 0);
+            params.auto_offset_cali       = body_j.value("auto_offset_cali", 0);
+            params.task_ext_change_assist = body_j.value("task_ext_change_assist", false);
+            params.try_emmc_print         = body_j.value("try_emmc_print", false);
+
+            int rc = agent->start_print(params,
+                [](int, std::string) {},   // update_fn
+                []() { return false; },    // cancel_fn
+                [](std::string) {}         // wait_fn
+            );
+
+            json resp;
+            resp["result"] = (rc == 0) ? "ok" : "error";
+            resp["rc"]     = rc;
+            promise->set_value({rc == 0 ? 200 : 500, resp.dump()});
+        } catch (...) {
+            promise->set_value({500, R"({"error":"internal error"})"});
+        }
+    });
+
+    auto [code, resp_body] = future.get();
+    send_json_response(code, resp_body);
 }
 
 } // GUI

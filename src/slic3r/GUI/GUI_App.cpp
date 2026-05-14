@@ -2756,6 +2756,7 @@ int GUI_App::OnExit()
 #endif
 
     stop_sync_user_preset();
+    stop_http_server();
 
     if (m_fila_manager_cloud_disp) {
         delete m_fila_manager_cloud_disp;
@@ -3250,6 +3251,10 @@ bool GUI_App::on_init_inner()
 
     copy_network_if_available();
     on_init_network();
+
+    // Start the local REST API and MQTT proxy broker.
+    // Must come after on_init_network() so the network agent is available.
+    start_http_server();
 
     if (m_agent && m_agent->is_user_login()) {
         enable_user_preset_folder(true);

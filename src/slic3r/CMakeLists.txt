@@ -368,6 +368,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/UserManager.cpp
     GUI/HttpServer.hpp
     GUI/HttpServer.cpp
+    GUI/LocalMqttBroker.hpp
+    GUI/LocalMqttBroker.cpp
     Config/Snapshot.cpp
     Config/Snapshot.hpp
     Config/Version.cpp

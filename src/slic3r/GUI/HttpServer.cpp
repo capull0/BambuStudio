@@ -663,7 +663,9 @@ void session::handle_api_devices()
                     arr.push_back(m);
                 }
             }
-            promise->set_value(arr.dump());
+            json resp;
+            resp["devices"] = arr;
+            promise->set_value(resp.dump());
         } catch (...) {
             promise->set_value(R"({"error":"internal error"})");
         }
